@@ -3,3 +3,4 @@ python-dotenv
 google-genai
 pydantic>=2
 yt-dlp[default]
+openai
