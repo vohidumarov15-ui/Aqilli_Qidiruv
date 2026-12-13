@@ -1,10 +1,12 @@
-"""Gemini bilan so'rovni tahlil qilish. Kalit yaroqsiz bo'lsa, oflayn rejimga o'tadi."""
+"""Groq bilan so'rovni tahlil qilish. Kalit yaroqsiz bo'lsa, oflayn rejimga o'tadi."""
 import asyncio
+import difflib
+import json
 import logging
 import re
 
-from google import genai
-from google.genai import errors
+import openai
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 import config
@@ -18,15 +20,16 @@ class SearchResult(BaseModel):
     media_type: str = "audio"  # "audio", "video" yoki "link_only"
 
 
-_client = genai.Client(api_key=config.GEMINI_API_KEY) if config.GEMINI_API_KEY else None
+_client = (
+    AsyncOpenAI(api_key=config.GROQ_API_KEY, base_url="https://api.groq.com/openai/v1")
+    if config.GROQ_API_KEY
+    else None
+)
 _enabled = _client is not None
 
 
 def _is_auth_error(e: Exception) -> bool:
-    if not isinstance(e, errors.APIError):
-        return False
-    code = getattr(e, "code", None)
-    return code in (401, 403) or (code == 400 and "api key" in str(e).lower())
+    return isinstance(e, (openai.AuthenticationError, openai.PermissionDeniedError))
 
 
 def _disable(reason: str) -> None:
@@ -34,28 +37,33 @@ def _disable(reason: str) -> None:
     if _enabled:
         _enabled = False
         logger.error(
-            "Gemini o'chirildi (%s). Bot oflayn rejimda ishlaydi. "
-            ".env dagi GEMINI_API_KEY ni tekshiring (aistudio.google.com/apikey).",
+            "AI o'chirildi (%s). Bot oflayn rejimda ishlaydi. "
+            ".env dagi GROQ_API_KEY ni tekshiring (console.groq.com/keys).",
             reason,
         )
 
 
 async def check_gemini() -> None:
-    """Bot ishga tushganda kalitni bir marta tekshiradi."""
+    """Bot ishga tushganda kalitni bir marta tekshiradi.
+    Nomi o'zgarmagan (check_gemini), shunda bot.py ga tegish shart emas."""
     if not _enabled:
-        logger.warning("GEMINI_API_KEY topilmadi — oflayn rejim.")
+        logger.warning("GROQ_API_KEY topilmadi — oflayn rejim.")
         return
     try:
         await asyncio.wait_for(
-            _client.aio.models.generate_content(model=config.GEMINI_MODEL, contents="ok"),
+            _client.chat.completions.create(
+                model=config.GROQ_MODEL,
+                messages=[{"role": "user", "content": "ok"}],
+                max_tokens=300,
+            ),
             timeout=20,
         )
-        logger.info("Gemini ishlayapti (%s).", config.GEMINI_MODEL)
+        logger.info("AI ishlayapti (%s).", config.GROQ_MODEL)
     except Exception as e:
         if _is_auth_error(e):
-            _disable("kalit yaroqsiz")
+            _disable(f"kalit yaroqsiz: {e}")
         else:
-            logger.warning("Gemini tekshiruvi o'tmadi (vaqtincha bo'lishi mumkin): %s", e)
+            logger.warning("AI tekshiruvi o'tmadi (vaqtincha bo'lishi mumkin): %s", e)
 
 
 def detect_intent_offline(query: str) -> SearchResult:
@@ -73,7 +81,9 @@ def detect_intent_offline(query: str) -> SearchResult:
 # Aniq nomi yo'q umumiy so'zlar: bunda bot o'zi tasodifiy video yuklamaydi,
 # faqat Instagram/YouTube tugmalarini beradi.
 GENERIC_WORDS = {
-    "reels", "reel", "rels", "shorts", "tiktok", "instagram", "youtube",
+    "reels", "reel", "rels", "rells", "relis", "rils", "reelz", "reelslar",
+    "relslar", "rellar", "stories", "story",
+    "shorts", "tiktok", "instagram", "youtube",
     "kino", "kinolar", "film", "filmlar", "video", "videolar", "klip", "kliplar",
     "multik", "multiklar", "multfilm", "multfilim", "multfilmlar", "mult", "treyler",
     "musiqa", "qo'shiq", "qoshiq", "qo'shiqlar", "music", "song", "songs",
@@ -84,7 +94,25 @@ GENERIC_WORDS = {
 
 def is_generic_query(text: str) -> bool:
     words = re.findall(r"[\w']+", text.lower().replace("’", "'").replace("ʻ", "'"))
-    return bool(words) and all(w in GENERIC_WORDS for w in words)
+    if not words:
+        return False
+    for w in words:
+        if w in GENERIC_WORDS:
+            continue
+        # imlo xatosi: umumiy so'zga juda o'xshash bo'lsa, umumiy deb hisoblaymiz
+        if len(w) >= 4 and difflib.get_close_matches(w, GENERIC_WORDS, n=1, cutoff=0.75):
+            continue
+        return False
+    return True
+
+
+def _parse_json(text: str) -> SearchResult:
+    """Model javobidan birinchi {...} blokni topib, JSON sifatida o'qiydi."""
+    text = (text or "").strip()
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        raise ValueError(f"JSON topilmadi: {text[:100]}")
+    return SearchResult.model_validate(json.loads(match.group(0)))
 
 
 def _normalize(result: SearchResult, user_text: str) -> SearchResult:
@@ -119,27 +147,27 @@ async def analyze(user_text: str) -> SearchResult:
            - klip, multik, multfilm, video yoki treyler bo'lsa "video"
            - qo'shiq, musiqa, trek bo'lsa "audio"
            - umumiy savol yoki katta kino bo'lsa "link_only" yoz.
+
+        Javobni faqat JSON ko'rinishida qaytar, boshqa hech narsa yozma:
+        {{"answer_text": "...", "search_keyword": "...", "media_type": "audio|video|link_only"}}
         """
         try:
             resp = await asyncio.wait_for(
-                _client.aio.models.generate_content(
-                    model=config.GEMINI_MODEL,
-                    contents=prompt,
-                    config={
-                        "response_mime_type": "application/json",
-                        "response_schema": SearchResult,
-                    },
+                _client.chat.completions.create(
+                    model=config.GROQ_MODEL,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.2,
+                    max_tokens=800,
+                    extra_body={"reasoning_effort": "low"},
                 ),
                 timeout=25,
             )
-            result = resp.parsed
-            if not isinstance(result, SearchResult):
-                result = SearchResult.model_validate_json(resp.text)
+            result = _parse_json(resp.choices[0].message.content)
             return _normalize(result, user_text)
         except Exception as e:
             if _is_auth_error(e):
                 _disable(f"kalit yaroqsiz: {e}")
             else:
-                logger.warning("Gemini javob bermadi, oflayn rejim ishlatildi: %s", e)
+                logger.warning("AI javob bermadi, oflayn rejim ishlatildi: %s", e)
 
     return _normalize(detect_intent_offline(user_text), user_text)

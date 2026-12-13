@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, Telegra
 from aiogram.filters import Command, CommandStart
 from aiogram.types import FSInputFile, ReactionTypeEmoji
 
-import ai_service
+import ai_service_groq
 import config
 import keyboards
 from downloader import DownloadResult, download_media
@@ -208,7 +208,7 @@ async def handle_search(message: types.Message):
             return
 
         wait_msg = await message.answer("🔍 Qidiryapman...")
-        result = await ai_service.analyze(user_text)
+        result = await ai_service_groq.analyze(user_text)
         markup = keyboards.links_kb(result.search_keyword)
         try:
             await wait_msg.edit_text(text=result.answer_text, reply_markup=markup)

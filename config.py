@@ -21,8 +21,10 @@ def _str(name: str, default: str = "") -> str:
 
 # --- Maxfiy kalitlar (.env) ---
 BOT_TOKEN = _str("BOT_TOKEN")
-GEMINI_API_KEY = _str("GEMINI_API_KEY")
-GEMINI_MODEL = _str("GEMINI_MODEL", "gemini-2.5-flash")
+# GEMINI_API_KEY = _str("GEMINI_API_KEY")
+# GEMINI_MODEL = _str("GEMINI_MODEL", "gemini-3.8-flash")
+GROQ_API_KEY = _str("GROQ_API_KEY")
+GROQ_MODEL = _str("GROQ_MODEL", "openai/gpt-oss-20b")
 
 # --- Admin ---
 ADMIN_ID = _int("ADMIN_ID", 0)  # raqamli Telegram ID (@userinfobot dan bilib oling)

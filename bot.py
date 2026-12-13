@@ -7,7 +7,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import ErrorEvent
 
-import ai_service
+import ai_service_groq
 import config
 from handlers import router
 
@@ -53,7 +53,7 @@ async def main() -> None:
 
     try:
         check_environment()
-        await ai_service.check_gemini()
+        await ai_service_groq.check_gemini()
         print("Topar AI boti ishga tushdi!")
         await dp.start_polling(bot)
     finally:
