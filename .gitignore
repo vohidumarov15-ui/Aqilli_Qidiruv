@@ -2,3 +2,9 @@
 .venv/
 __pycache__/
 .idea/
+test_*.py
+list_groq.py
+
+*.bak
+*.db
+holat.json

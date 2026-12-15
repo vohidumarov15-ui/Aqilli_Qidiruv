@@ -15,6 +15,8 @@ from aiogram.types import FSInputFile, ReactionTypeEmoji
 import ai_service_groq
 import config
 import keyboards
+import limits
+import promo
 from downloader import DownloadResult, download_media
 from storage import save_user, users_count
 
@@ -92,16 +94,16 @@ async def _send_file(message: types.Message, res: DownloadResult, is_video: bool
 
     async def as_document():
         return await message.answer_document(
-            document=media, caption=f"{'🎬' if is_video else '🎶'} {title}"[:1000]
+            document=media, caption=f"{'🎬' if is_video else '🎶'} {title}"[:1000], reply_markup=promo.add_promo()
         )
 
     try:
         if is_video and ext == ".mp4":
             await _retry(lambda: message.answer_video(
-                video=media, caption=f"🎬 {title}"[:1000], supports_streaming=True))
+                video=media, caption=f"🎬 {title}"[:1000], supports_streaming=True, reply_markup=promo.add_promo()))
         elif not is_video and ext in (".mp3", ".m4a"):
             await _retry(lambda: message.answer_audio(
-                audio=media, title=title[:64], caption=f"🎶 {title}\n🤖 Topar AI"[:1000]))
+                audio=media, title=title[:64], caption=f"🎶 {title}\n🤖 Topar AI"[:1000], reply_markup=promo.add_promo()))
         else:
             await _retry(as_document)  # Telegram o'ynata olmaydigan format — fayl sifatida
     except TelegramBadRequest:
@@ -112,6 +114,9 @@ async def _send_file(message: types.Message, res: DownloadResult, is_video: bool
 async def fetch_and_send(
     message: types.Message, query: str, is_video: bool, is_direct_url: bool
 ) -> None:
+    if limits.is_exhausted(message.from_user.id):
+        await message.answer(limits.limit_text(), reply_markup=limits.limit_markup())
+        return
     action = "upload_video" if is_video else "upload_voice"
     with tempfile.TemporaryDirectory() as tmp_dir:
         async with chat_action(message.bot, message.chat.id, action):
@@ -134,6 +139,7 @@ async def fetch_and_send(
 
             try:
                 await _send_file(message, res, is_video)
+                limits.record(message.from_user.id)
             except Exception:
                 logger.exception("Faylni Telegram'ga yuborib bo'lmadi")
                 await message.answer("😔 Faylni yuborishda xatolik yuz berdi. Qayta urinib ko'ring.")
@@ -156,7 +162,7 @@ START_TEXT = (
 async def cmd_start(message: types.Message):
     if message.from_user:
         save_user(message.from_user.id)
-    await message.answer(START_TEXT, reply_markup=keyboards.start_kb())
+    await message.answer(START_TEXT, reply_markup=promo.add_promo(keyboards.start_kb()))
 
 
 @router.message(Command("order"))
@@ -181,6 +187,12 @@ async def cmd_stats(message: types.Message):
             f"📊 Botingizdan foydalangan odamlar soni: <b>{users_count()}</b> nafar",
             parse_mode="HTML",
         )
+
+
+@router.message(Command("limit"))
+async def cmd_limit(message: types.Message):
+    if message.from_user:
+        await message.answer(limits.status_text(message.from_user.id))
 
 
 # ---------- asosiy qidiruv ----------
@@ -209,7 +221,7 @@ async def handle_search(message: types.Message):
 
         wait_msg = await message.answer("🔍 Qidiryapman...")
         result = await ai_service_groq.analyze(user_text)
-        markup = keyboards.links_kb(result.search_keyword)
+        markup = promo.add_promo(keyboards.links_kb(result.search_keyword))
         try:
             await wait_msg.edit_text(text=result.answer_text, reply_markup=markup)
         except Exception:
